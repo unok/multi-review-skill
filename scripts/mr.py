@@ -134,7 +134,7 @@ JOB_MODELS = {
                         'specialist': ('gpt-6.2-sol', 'high')},
               'agy': {'general': ('gemini-4-neon-medium', None)}},
     # Model copied from ~/.claude/skills/ja-review/SKILL.md, 2026-11-10.
-    'ja-review': {'agy': {'general': ('gemini-3.8-flash-high', None)}},
+    'ja-review': {'agy': {'general': ('gemini-4-neon-medium', None)}},
 }
 RULES_STATUSES = {name: name for name in ('clear', 'candidates', 'error', 'not_performed')}
 STATES = ('unresolved', 'fixed', 'on_hold', 'rejected')
