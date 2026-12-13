@@ -39,9 +39,9 @@ Step 3 で構成を決めたレビュアーにコードレビューを並列で�
 | 役割 | `default`（省略時） | `codex` |
 | --- | --- | --- |
 | claude の総合（1インスタンス） | Opus 5.5 medium | Opus 5.5 high |
-| codex の総合（1インスタンス） | gpt-6.2-sol medium | gpt-6.2-sol medium |
+| codex の総合（1インスタンス） | gpt-6.3-astra medium | gpt-6.3-astra medium |
 | agy の総合（導入済みの場合のみ1インスタンス） | gemini-4-neon-medium | gemini-4-neon-medium |
-| 選定した専門役割（役割ごとに1インスタンス） | claude / Opus 5.5 high | codex / gpt-6.2-sol high |
+| 選定した専門役割（役割ごとに1インスタンス） | claude / Opus 5.5 high | codex / gpt-6.3-astra high |
 
 総合の各 CLI に共通の役割本文を渡し、agy の総合には読み取りと検索のツールだけを使う指示を冒頭に加える。総合と専門役割を合わせると、`default` は claude 最大7・codex 1・agy 0〜1、`codex` は claude 1・codex 最大7・agy 0〜1インスタンス（除外・欠席前）。
 
