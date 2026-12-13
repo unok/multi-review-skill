@@ -199,7 +199,7 @@ with patch.object(subprocess.Popen, 'communicate', communicate):
 import sys
 from pathlib import Path
 assert Path.cwd() == Path({str(self.repo)!r})
-if sys.argv[2] == 'gemini-4-neon-medium':
+if '--settings' in sys.argv:
     assert sys.argv[1:-1] == ['--model', 'gemini-4-neon-medium', '--mode', 'plan', '--input-format', 'text', '--settings']
     settings = json.loads(sys.argv[-1])
     path, = settings['permissions']['allow']
@@ -213,7 +213,7 @@ if sys.argv[2] == 'gemini-4-neon-medium':
     assert prompt.splitlines()[0].decode() == 'このレビューではシェルコマンドを実行できない。ファイルの読み取りと検索のツールだけを使う。'
 {indent(general, '    ')}
     sys.exit(0)
-assert sys.argv[1:6] == ['--model', 'gemini-3.8-flash-high', '--mode', 'plan', '-p']
+assert sys.argv[1:6] == ['--model', 'gemini-4-neon-medium', '--mode', 'plan', '-p']
 assert len(sys.argv) == 7 and sys.argv[-1]
 assert sys.stdin.buffer.read() == b''
 {ja}
@@ -3455,7 +3455,7 @@ with patch.object(mr.os, 'write', write):
         self.fake_agy(ja='parameters=' + repr(parameters) + '\n' + """import sys
 assert sys.argv[sys.argv.index('--mode')+1] == 'plan'
 assert sys.argv[sys.argv.index('--model')+1] == parameters[sys.argv[sys.argv.index('-p')+1]]
-assert sys.argv[sys.argv.index('--model')+1] == 'gemini-3.8-flash-high'
+assert sys.argv[sys.argv.index('--model')+1] == 'gemini-4-neon-medium'
 if '1000: ' in sys.argv[-1]:
     for severity in ('high', 'medium', 'low'):
         print(f'### {severity} ja.txt:1000\\n- 分類: 冗長\\n- 原文: `原文`\\n- 修正案: `修正`\\n- 理由: 長い')
