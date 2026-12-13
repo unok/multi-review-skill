@@ -405,26 +405,26 @@ assert sys.stdin.buffer.read() == b''
         (self.repo / 'ja.txt').write_text('校閲対象')
         for index, (options, missing, expected) in enumerate([
                 ([], None, [('claude-general', 'claude-opus-5-5', 'medium'),
-                            ('codex-general', 'gpt-6.2-sol', 'medium'),
+                            ('codex-general', 'gpt-6.3-astra', 'medium'),
                             ('agy-general', 'gemini-4-neon-medium', None),
                             ('claude-bug-hunt', 'claude-opus-5-5', 'high'),
                             ('claude-test-quality', 'claude-opus-5-5', 'high')]),
                 (['--profile', 'codex'], None,
                  [('claude-general', 'claude-opus-5-5', 'high'),
-                  ('codex-general', 'gpt-6.2-sol', 'medium'),
+                  ('codex-general', 'gpt-6.3-astra', 'medium'),
                   ('agy-general', 'gemini-4-neon-medium', None),
-                  ('codex-bug-hunt', 'gpt-6.2-sol', 'high'),
-                  ('codex-test-quality', 'gpt-6.2-sol', 'high')]),
-                (['--only', 'codex'], None, [('codex-general', 'gpt-6.2-sol', 'medium')]),
+                  ('codex-bug-hunt', 'gpt-6.3-astra', 'high'),
+                  ('codex-test-quality', 'gpt-6.3-astra', 'high')]),
+                (['--only', 'codex'], None, [('codex-general', 'gpt-6.3-astra', 'medium')]),
                 (['--profile', 'codex', '--only', 'codex'], None,
-                 [('codex-general', 'gpt-6.2-sol', 'medium'),
-                  ('codex-bug-hunt', 'gpt-6.2-sol', 'high'),
-                  ('codex-test-quality', 'gpt-6.2-sol', 'high')]),
+                 [('codex-general', 'gpt-6.3-astra', 'medium'),
+                  ('codex-bug-hunt', 'gpt-6.3-astra', 'high'),
+                  ('codex-test-quality', 'gpt-6.3-astra', 'high')]),
                 ([], 'claude', [('claude-general', 'claude-opus-5-5', 'medium'),
-                                ('codex-general', 'gpt-6.2-sol', 'medium'),
+                                ('codex-general', 'gpt-6.3-astra', 'medium'),
                                 ('agy-general', 'gemini-4-neon-medium', None)]),
                 ([], 'agy', [('claude-general', 'claude-opus-5-5', 'medium'),
-                             ('codex-general', 'gpt-6.2-sol', 'medium'),
+                             ('codex-general', 'gpt-6.3-astra', 'medium'),
                              ('claude-bug-hunt', 'claude-opus-5-5', 'high'),
                              ('claude-test-quality', 'claude-opus-5-5', 'high')]),
                 (['--exclude', 'claude', '--exclude', 'codex', '--exclude', 'agy', '--ja-review'], None, [])]):
@@ -6338,13 +6338,13 @@ else:
         self.fake_agy()
         expected = {
             'default': [('claude-general', 'claude-opus-5-5', 'medium'),
-                        ('codex-general', 'gpt-6.2-sol', 'medium'),
+                        ('codex-general', 'gpt-6.3-astra', 'medium'),
                         ('agy-general', 'gemini-4-neon-medium', None),
                         ('claude-bug-hunt', 'claude-opus-5-5', 'high')],
             'codex': [('claude-general', 'claude-opus-5-5', 'high'),
-                      ('codex-general', 'gpt-6.2-sol', 'medium'),
+                      ('codex-general', 'gpt-6.3-astra', 'medium'),
                       ('agy-general', 'gemini-4-neon-medium', None),
-                      ('codex-bug-hunt', 'gpt-6.2-sol', 'high')]}
+                      ('codex-bug-hunt', 'gpt-6.3-astra', 'high')]}
         for profile, specs in expected.items():
             with self.subTest(profile=profile):
                 self.initialize('--profile', profile, '--roles', 'bug-hunt')
