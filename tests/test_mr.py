@@ -2291,6 +2291,223 @@ print('挨拶' if n==1 else '### 指摘1（重要度: 低）\\n- ファイル: �
         self.call('collect', self.iter, code=1)
         self.assertIn('no successful reviews', self.last_stderr)
 
+    USAGE_LIMIT_ERROR = ('ERROR: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage '
+                         'to purchase more credits or try again at Jan 6th, 2027 10:39 AM.')
+
+    def fake_codex_failure(self, *stderrs, code=1, report=None):
+        # 試行ごとに stderr を変える。実物と同じくプロンプトの写しを先に出す。最後の値は以降の試行でも使う。
+        self.fake('codex', f"""import sys
+from pathlib import Path
+output = Path(sys.argv[sys.argv.index('-o') + 1])
+stderrs = {stderrs!r}
+number = int(output.stem.rsplit('-', 1)[1])
+sys.stderr.write('user\\n' + sys.stdin.read() + '\\n' + stderrs[min(number, len(stderrs)) - 1])
+if {report!r} is not None:
+    output.write_text({report!r})
+sys.exit({code})
+""")
+
+    def fake_claude_recorder(self, body="print('問題なし')"):
+        # 引数と標準入力を、並列でも混ざらないようプロセスごとのファイルに記録する。
+        calls = self.root / 'claude-calls'
+        shutil.rmtree(calls, ignore_errors=True)
+        calls.mkdir()
+        self.fake('claude', f"""import json, os, sys
+from pathlib import Path
+text = sys.stdin.read()
+Path({str(calls)!r}, str(os.getpid())).write_text(json.dumps([sys.argv[1:], text]))
+{body}
+""")
+        return calls
+
+    def limited_review(self, *options, confirm=False, code=0):
+        (self.repo / 'a.txt').write_text('change\n')
+        self.initialize('--path', 'a.txt', '--roles', '', *options)
+        self.call('prompts', self.iter, *(['--confirm'] if confirm else []))
+        self.call('review', self.iter, code=code)
+        review = self.read_json(self.iter / 'review.json')
+        return review, {job['source']: job for job in review['reviewers']}
+
+    def test_codex_usage_limit_runs_claude_substitute(self):
+        for error in (self.USAGE_LIMIT_ERROR + '\n', self.USAGE_LIMIT_ERROR.replace('’', "'") + '\n\n'):
+            with self.subTest(error=error):
+                self.fake_codex_failure(error)
+                calls = self.fake_claude_recorder()
+                review, jobs = self.limited_review()
+                self.assertEqual(list(jobs), ['claude-general', 'codex-general', 'claude-for-codex-general'])
+                codex, substitute = jobs['codex-general'], jobs['claude-for-codex-general']
+                self.assertEqual((codex['status'], codex['reason'], len(codex['attempts'])),
+                                 ('absent', 'usage limit', 1))
+                self.assertEqual((substitute['status'], substitute['cli'], substitute['model'], substitute['effort'],
+                                  substitute['substituteFor'], substitute['prompt']),
+                                 ('success', 'claude', 'claude-opus-5-6', 'medium', 'codex-general', codex['prompt']))
+                self.assertEqual(review['absent'], ['codex-general'])
+                self.assertEqual(review['substitutes'], {'codex-general': 'claude-for-codex-general'})
+                self.assertFalse(Path(codex['output']).exists())
+                prompt = Path(codex['prompt']).read_text()
+                recorded = [json.loads(path.read_text()) for path in calls.iterdir()]
+                self.assertEqual(len(recorded), 2)
+                self.assertIn([['-p', '--model', 'claude-opus-5-6', '--effort', 'medium',
+                                '--tools', 'Read,Glob,Grep'], prompt], recorded)
+
+    def test_codex_other_failures_have_no_substitute(self):
+        limit = self.USAGE_LIMIT_ERROR + '\n'
+        for name, stderr, options, status, reason, attempts in [
+                ('network', 'ERROR: stream disconnected\n', {}, 'absent', 'exit 1', 2),
+                ('quoted limit', limit + 'ERROR: stream disconnected\n', {}, 'absent', 'exit 1', 2),
+                ('indented limit', None, {'stderr': '  ' + limit}, 'absent', 'exit 1', 2),
+                ('limit inside line', 'warning: ' + limit, {}, 'absent', 'exit 1', 2),
+                ('blank stderr', None, {'stderr': '\n \n'}, 'absent', 'exit 1', 2),
+                ('invalid report', limit, {'code': 0, 'report': '挨拶'}, 'absent', 'no valid report', 2),
+                ('successful exit', limit, {'code': 0, 'report': '問題なし'}, 'success', None, 1)]:
+            with self.subTest(name=name):
+                if stderr is None:
+                    # プロンプトの写しを出さず、stderr 全体をこの値だけにする。
+                    self.fake('codex', f"import sys\nsys.stderr.write({options['stderr']!r})\nsys.exit(1)\n")
+                else:
+                    self.fake_codex_failure(stderr, **options)
+                review, jobs = self.limited_review()
+                self.assertEqual(list(jobs), ['claude-general', 'codex-general'])
+                job = jobs['codex-general']
+                self.assertEqual((job['status'], job.get('reason'), len(job['attempts'])), (status, reason, attempts))
+                self.assertEqual(review['substitutes'], {})
+
+        self.fake('codex', 'import sys, time\nprint(' + repr(self.USAGE_LIMIT_ERROR)
+                  + ', file=sys.stderr, flush=True)\ntime.sleep(60)\n')
+        (self.repo / 'a.txt').write_text('change\n')
+        self.initialize('--path', 'a.txt', '--roles', '')
+        plan = self.call('prompts', self.iter)
+        next(job for job in plan['reviewers'] if job['cli'] == 'codex')['timeout'] = 2
+        self.write_json(self.iter / 'prompts.json', plan)
+        review = self.call('review', self.iter)
+        self.assertEqual([(job['source'], job.get('reason')) for job in review['reviewers']],
+                         [('claude-general', None), ('codex-general', 'timeout')])
+        # 実際に枠切れの文言が出たうえでの時間切れだと確かめる。
+        self.assertIn('usage limit', review['reviewers'][1]['attempts'][0]['stderrTail'])
+
+        (self.bin / 'codex').unlink()
+        review, jobs = self.limited_review()
+        self.assertEqual(jobs['codex-general']['reason'], 'not installed')
+        self.assertEqual(review['substitutes'], {})
+
+    def test_codex_usage_limit_on_retry_and_substitute_failures(self):
+        self.fake_codex_failure('ERROR: stream disconnected\n', self.USAGE_LIMIT_ERROR + '\n')
+        self.fake_claude_recorder(f"""marker = Path({str(self.root)!r}, 'substitute-count')
+with marker.open('a') as stream:
+    stream.write('x')
+print('挨拶' if marker.stat().st_size == 1 else '問題なし')""")
+        # claude の総合と呼び出し回数が混ざらないよう、ジョブを codex だけに絞る。
+        (self.repo / 'a.txt').write_text('change\n')
+        self.initialize('--path', 'a.txt', '--roles', '')
+        plan = self.call('prompts', self.iter)
+        codex_only = dict(plan, reviewers=[job for job in plan['reviewers'] if job['cli'] == 'codex'])
+        self.write_json(self.iter / 'prompts.json', codex_only)
+        codex, substitute = self.call('review', self.iter)['reviewers']
+        self.assertEqual((codex['reason'], len(codex['attempts'])), ('usage limit', 2))
+        self.assertEqual((substitute['status'], len(substitute['attempts'])), ('success', 2))
+
+        self.fake('claude', 'raise SystemExit(3)')
+        self.call('review', self.iter, code=1)
+        self.assertIn('all reviewers failed', self.last_stderr)
+        review = self.read_json(self.iter / 'review.json')
+        self.assertEqual(review['absent'], ['claude-for-codex-general', 'codex-general'])
+        self.assertEqual(review['substitutes'], {'codex-general': 'claude-for-codex-general'})
+        self.assertEqual([(job['reason'], len(job['attempts'])) for job in review['reviewers']],
+                         [('usage limit', 2), ('exit 3', 2)])
+
+        # ほかのレビュアーが成功していれば、代役が失敗しても続行する。
+        self.fake_agy()
+        self.fake('claude', 'raise SystemExit(3)')
+        review, _ = self.limited_review()
+        self.assertEqual(review['absent'], ['claude-for-codex-general', 'claude-general', 'codex-general'])
+        self.assertTrue(review['success'])
+
+        (self.bin / 'claude').unlink()
+        _, jobs = self.limited_review()
+        self.assertEqual((jobs['claude-for-codex-general']['reason'], jobs['claude-for-codex-general']['attempts']),
+                         ('not installed', []))
+
+    def test_codex_usage_limit_respects_selection_profile_and_confirm(self):
+        self.fake_codex_failure(self.USAGE_LIMIT_ERROR + '\n')
+        for options, confirm, code, expected in [
+                (('--exclude', 'codex'), False, 0, ['claude-general']),
+                (('--only', 'codex'), False, 1, ['codex-general']),
+                (('--exclude', 'claude'), False, 1, ['codex-general']),
+                (('--profile', 'codex', '--roles', 'bug-hunt'), False, 0,
+                 ['claude-general', 'codex-general', 'claude-for-codex-general',
+                  'codex-bug-hunt', 'claude-for-codex-bug-hunt']),
+                ((), True, 0, ['claude-general', 'codex-general', 'claude-for-codex-general',
+                               'claude-bug-hunt', 'claude-test-quality'])]:
+            with self.subTest(options=options, confirm=confirm):
+                _, jobs = self.limited_review(*options, confirm=confirm, code=code)
+                self.assertEqual(list(jobs), expected)
+                for source, job in jobs.items():
+                    if source.startswith('claude-for-'):
+                        self.assertEqual((job['model'], job['effort']), ('claude-opus-5-6', 'medium'))
+                        self.assertEqual(job['prompt'], jobs[job['substituteFor']]['prompt'])
+                self.assertEqual(self.read_json(self.run / 'run.json')['confirmIterations'], [1] if confirm else [])
+
+    def test_codex_substitute_findings_stats_and_recovery(self):
+        self.fake_codex_failure(self.USAGE_LIMIT_ERROR + '\n')
+        self.fake('claude', 'print(' + repr(self.report(1)) + ')')
+        _, jobs = self.limited_review()
+        substitute_output = Path(jobs['claude-for-codex-general']['output'])
+        collected = self.call('collect', self.iter)
+        self.assertEqual([item['source'] for item in collected['findings']],
+                         ['claude-for-codex-general', 'claude-general'])
+        self.assertEqual(collected['substitutes'], {'codex-general': 'claude-for-codex-general'})
+        text = (self.iter / 'collected.md').read_text()
+        self.assertIn('(claude-for-codex-general)', text)
+        self.assertNotIn('(codex-general)', text)
+        self.stats_gate()
+        stats = self.stats_rows()[-1]['collected']
+        self.assertEqual(stats['bySource'], {'claude-for-codex-general': 1, 'claude-general': 1})
+        self.assertEqual(stats['substitutes'], {'codex-general': 'claude-for-codex-general'})
+
+        # 指摘が0件でも代役だったことを統計に残す。
+        self.fake('claude', "print('問題なし')")
+        self.call('review', self.iter)
+        self.call('collect', self.iter)
+        self.stats_gate()
+        stats = self.stats_rows()[-1]['collected']
+        self.assertEqual((stats['bySource'], stats['substitutes']),
+                         ({}, {'codex-general': 'claude-for-codex-general'}))
+
+        # 枠が戻れば同じ回の再実行でも次の回でも codex だけが動き、前の代役の出力を残さない。
+        self.fake('codex', "import sys\nfrom pathlib import Path\nPath(sys.argv[sys.argv.index('-o')+1]).write_text('問題なし')")
+        self.assertTrue(substitute_output.exists())
+        for directory in (self.iter, self.run / 'iter-2'):
+            with self.subTest(directory=directory.name):
+                if directory != self.iter:
+                    self.call('prompts', directory)
+                review = self.call('review', directory)
+                self.assertEqual([job['source'] for job in review['reviewers']], ['claude-general', 'codex-general'])
+                self.assertEqual((review['absent'], review['substitutes']), ([], {}))
+        self.assertFalse(substitute_output.exists())
+
+        # 前回の出力を消せなくても、そのジョブだけを欠席にして結果を残す。
+        substitute_output.mkdir()
+        review = self.call('review', self.iter)
+        self.assertEqual(review['absent'], ['codex-general'])
+        self.assertIn(substitute_output.name, review['reviewers'][1]['reason'])
+
+    def test_stats_collected_substitutes_legacy_and_invalid(self):
+        # 旧版が作った collected.json には substitutes がない。
+        self.collection_fixture('問題なし')
+        second = self.run / 'iter-2'
+        collected = self.read_json(second / 'collected.json')
+        for value, expected in ((None, {}), ([], None), ({'codex-general': 1}, None), ({' ': 'claude-for-codex-general'}, None)):
+            with self.subTest(value=value):
+                collected.pop('substitutes', None)
+                if value is not None:
+                    collected['substitutes'] = value
+                self.write_json(second / 'collected.json', collected)
+                output = self.stats_gate(second)
+                if expected is None:
+                    self.assertIn('invalid collected substitutes', output['statsError'])
+                else:
+                    self.assertEqual(self.stats_rows()[-1]['collected']['substitutes'], expected)
+
     def test_collect_no_findings_with_previous_diff(self):
         result = self.collection_fixture('問題なし', '--- a/a.py\n+++ b/a.py\n@@ -10 +10 @@\n-old\n+new\n')
         self.assertEqual(result['findings'], [])
@@ -2404,7 +2621,7 @@ print('挨拶' if n==1 else '### 指摘1（重要度: 低）\\n- ファイル: �
         self.stats_gate(second)
         row = self.stats_rows()[-1]
         self.assertEqual(row['collected'], {'total': 4, 'near': 2, 'outside': 1, 'unknown': 1,
-                                           'bySource': {'claude-general': 4}})
+                                           'bySource': {'claude-general': 4}, 'substitutes': {}})
         self.assertEqual((row['reviewId'], row['cwd'], row['mode'], row['profile'], row['iteration']),
                          (self.run.name, str(self.repo), 'paths', 'default', 2))
         self.assertRegex(row['recordedAt'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$')
@@ -2417,7 +2634,7 @@ print('挨拶' if n==1 else '### 指摘1（重要度: 低）\\n- ファイル: �
         self.collection_fixture('問題なし')
         self.stats_gate(second)
         self.assertEqual(self.stats_rows()[-1]['collected'],
-                         {'total': 0, 'near': 0, 'outside': 0, 'unknown': 0, 'bySource': {}})
+                         {'total': 0, 'near': 0, 'outside': 0, 'unknown': 0, 'bySource': {}, 'substitutes': {}})
         (second / 'collected.json').unlink()
         self.stats_gate(second)
         self.assertIsNone(self.stats_rows()[-1]['collected'])

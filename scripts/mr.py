@@ -136,6 +136,11 @@ JOB_MODELS = {
     # Model copied from ~/.claude/skills/ja-review/SKILL.md, 2026-11-10.
     'ja-review': {'agy': {'general': ('gemini-4-neon-medium', None)}},
 }
+# 利用者の決定により、代役は総合・専門役割とも同じモデルと effort に固定し、プロファイルの claude の指定に合わせない。
+SUBSTITUTE_CLI = 'claude'
+SUBSTITUTE_MODEL = ('claude-opus-5-6', 'medium')
+USAGE_LIMIT_ERROR = re.compile(r"ERROR: You['’]ve hit your usage limit\b")
+USAGE_LIMIT_REASON = 'usage limit'
 RULES_STATUSES = {name: name for name in ('clear', 'candidates', 'error', 'not_performed')}
 STATES = ('unresolved', 'fixed', 'on_hold', 'rejected')
 LABELS = ('未解決', '修正済み', '保留', '却下')
@@ -1720,7 +1725,7 @@ def review_jobs(directory, run, clis, target, decisions=''):
     jobs = []
     specialist_cli = next(cli for cli, models in JOB_MODELS[run['profile']].items() if 'specialist' in models)
     specs = [(cli, 'general') for cli in clis]
-    # SKILL.md Step 3 selects no specialist roles when their CLI is absent.
+    # SKILL.md Step 3 selects no specialist roles when their CLI is excluded or not installed.
     if specialist_cli not in run['excluded'] and shutil.which(specialist_cli):
         specs.extend((specialist_cli, role) for role in run['roles'])
     for cli, role in specs:
@@ -2013,6 +2018,14 @@ def review_attempt(job, cwd, output, number):
             'output': str(final), 'stderr': str(stderr_path), 'stderrTail': stderr_tail(stderr)}
 
 
+def hit_usage_limit(job, attempt):
+    if job['cli'] != 'codex' or attempt['exitCode'] in (0, None) or attempt['reason'] == 'timeout':
+        return False
+    # codex は stderr にプロンプトも写すため、差分中の同じ文言と区別できるよう最後の行だけを見る。
+    lines = attempt['stderrTail'].rstrip().splitlines()
+    return bool(lines) and USAGE_LIMIT_ERROR.match(lines[-1]) is not None
+
+
 def absent(job, reason, attempts):
     return dict(job, status='absent', reason=reason, attempts=attempts)
 
@@ -2039,19 +2052,39 @@ def reviewer(job, cwd):
                 data = final.read_bytes()
                 write_atomic(output, data)
                 return dict(job, status='success', attempts=attempts, outputHash=digest(data))
+            if hit_usage_limit(job, attempt):
+                return absent(job, USAGE_LIMIT_REASON, attempts)
         except EXPECTED_ERRORS as error:
             return absent(job, str(error), attempts)
     return absent(job, reason, attempts)
 
 
-def reviewer_failures(results):
+def reviewer_with_substitute(job, cwd, excluded):
+    if job['cli'] != 'codex':
+        return [reviewer(job, cwd)]
+    source = SUBSTITUTE_CLI + '-for-' + job['source']
+    output = Path(job['output']).with_name(source + '.md')
+    # 枠が戻った後の再実行で、前回の代役の出力を今回の結果と取り違えないようにする。
+    try:
+        output.unlink(missing_ok=True)
+    except EXPECTED_ERRORS as error:
+        return [absent(job, str(error), [])]
+    result = reviewer(job, cwd)
+    if result.get('reason') != USAGE_LIMIT_REASON or SUBSTITUTE_CLI in excluded:
+        return [result]
+    substitute = make_job(SUBSTITUTE_CLI, source, SUBSTITUTE_MODEL, job['prompt'], output, job['timeout'])
+    return [result, reviewer(dict(substitute, substituteFor=job['source']), cwd)]
+
+
+def reviewer_outcomes(results):
     sources = {job['source'] for job in results}
     absent = sorted(source for source in sources if not any(
         job['status'] == 'success' for job in results if job['source'] == source))
     failed_batches = [{'output': job['output'], 'reason': job.get('reason'),
                        'attempts': job.get('attempts', [])} for job in results
                       if is_ja_review(job) and job['status'] != 'success']
-    return {'absent': absent, 'failedBatches': failed_batches}
+    substitutes = {job['substituteFor']: job['source'] for job in results if 'substituteFor' in job}
+    return {'absent': absent, 'failedBatches': failed_batches, 'substitutes': substitutes}
 
 
 def review(args, root, run):
@@ -2060,8 +2093,10 @@ def review(args, root, run):
     require(plan['reviewers'], 'no reviewers')
     invalidate(directory, 'review')
     with ThreadPoolExecutor(max_workers=min(len(plan['reviewers']), MAX_PARALLEL)) as executor:
-        results = list(executor.map(lambda job: reviewer(job, plan['cwd']), plan['reviewers']))
-    result = dict(reviewer_failures(results), reviewers=results,
+        groups = list(executor.map(lambda job: reviewer_with_substitute(job, plan['cwd'], run['excluded']),
+                                   plan['reviewers']))
+    results = [result for group in groups for result in group]
+    result = dict(reviewer_outcomes(results), reviewers=results,
                   success=any(j['status'] == 'success' for j in results))
     save_json(directory / 'review.json', result)
     require(result['success'], 'all reviewers failed')
@@ -2114,7 +2149,7 @@ def collect(args, root, run):
                            nearPreviousFix=aggregate_flags(flags))
             items.append(finding)
     items.sort(key=lambda i: (i['file'], i['line'] is None, i['line'] or 0, i['source']))
-    result = dict(reviewer_failures(results), findings=items)
+    result = dict(reviewer_outcomes(results), findings=items)
     lines = []
     for item in items:
         mark = {True: '近傍', None: '判定不能', False: '近傍外'}[item['nearPreviousFix']]
@@ -2418,10 +2453,16 @@ def run_stats(root, directory, run, output):
         require(isinstance(findings, list) and all(isinstance(i, dict) and nonempty(i.get('source')) and
                 'nearPreviousFix' in i and (i['nearPreviousFix'] is None or type(i['nearPreviousFix']) is bool)
                 for i in findings), 'invalid collected findings')
+        # 旧版が作った collected.json にはこのキーがないため、代役なしとして扱う。
+        substitutes = collected.get('substitutes', {})
+        require(isinstance(substitutes, dict) and
+                all(nonempty(k) and nonempty(v) for k, v in substitutes.items()),
+                'invalid collected substitutes')
         result['collected'] = dict(total=len(findings), near=sum(i['nearPreviousFix'] is True for i in findings),
                                   outside=sum(i['nearPreviousFix'] is False for i in findings),
                                   unknown=sum(i['nearPreviousFix'] is None for i in findings),
-                                  bySource=dict(Counter(i['source'] for i in findings)))
+                                  bySource=dict(Counter(i['source'] for i in findings)),
+                                  substitutes=substitutes)
     result['ledger'] = ledger_counts(ledger)
     result['ledger']['fixedThisIteration'] = sum(i.get('fixedIteration') == iteration for i in ledger['findings'])
     carried = load_carried_stats(root, directory, values['prompts'] or {})
