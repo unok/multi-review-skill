@@ -11,7 +11,7 @@ Claude Code と Codex の両方から使うスキル。claude（総合＝Opus 5.
 - Claude Code または Codex（実行主体）
 - レビュアー CLI（認証済みであること）: [codex](https://github.com/openai/codex) と claude
 
-agy（Antigravity CLI）は任意で、未導入なら構成に入らない。agy の総合を使う前に、対話モードの `agy` で一度認証しておく。未導入の claude・codex の総合は欠席として最終レポートに記録する。
+agy（Antigravity CLI）は任意で、未導入なら構成に入らない。agy の総合を使う前に、対話モードの `agy` で一度認証しておく。未導入の claude・codex の総合は欠席として最終レポートに記録する。codex が利用枠の上限で失敗したときは、claude を除外していなければ、その担当分を claude（Opus 5.6 medium）が代わりに実行する。代役だったことは最終レポートと集計ログに残る。
 
 TypeScript の解析は `createSourceFile` を持つコンパイラ API 版（TypeScript 5.x・6.x）と、7.x のネイティブ API 版に対応する。対象ソースは実行しないが、対象プロジェクトの typescript パッケージは実行するため、利用者が入れた依存を信頼する前提で使う。
 
